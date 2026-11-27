@@ -1,4 +1,4 @@
-# UniDIN — Sistema de Gerenciamento Acadêmico
+# UniDIN - Sistema de Gerenciamento Acadêmico
 
 O UniDIN é um sistema de gerenciamento acadêmico desenvolvido
 em Python, utilizando o framework Flask e o banco de dados SQLite.
