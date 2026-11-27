@@ -17,17 +17,43 @@ from flask import (
     url_for,
 )
 from flask_wtf.csrf import CSRFProtect
-
-from database import encripta_password, get_connection, init_db
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
+from database import encripta_password, verifica_password, get_connection, init_db, verifica_senha_legado
+from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 app.secret_key = "unidin-local-secret-key"
 csrf = CSRFProtect(app)
 
+limiter = Limiter(
+    get_remote_address,
+    app=app,
+    default_limits=[]
+)
+
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
+
 init_db()
+
+app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
+
+EXTENSOES_PERMITIDAS = {"png", "jpg", "jpeg", "gif", "pdf", "docx", "xlsx", "pptx", "zip"}
+
+ASSINATURAS = {
+    "png": (b"\x89PNG\r\n\x1a\n",),
+    "jpg": (b"\xff\xd8\xff",),
+    "jpeg": (b"\xff\xd8\xff",),
+    "gif": (b"GIF87a", b"GIF89a"),
+    "pdf": (b"%PDF-",),
+    "docx": (b"PK\x03\x04",),
+    "xlsx": (b"PK\x03\x04",),
+    "pptx": (b"PK\x03\x04",),
+    "zip": (b"PK\x03\x04",),
+}
+
 
 def current_user():
     if "user_id" not in session:
@@ -59,22 +85,35 @@ def index():
         return redirect(url_for("professor"))
     return redirect(url_for("aluno"))
 
-@app.route("/login", methods=["GET"])
+@app.route("/login", methods=["GET", "POST"])
+@limiter.limit("5 per minute", methods=["POST"])
 def login():
-    email = request.args.get("email", "")
-    password = request.args.get("password", "")
-    if email or password:
-        password_hash = encripta_password(password)
+    if request.method == "POST":
+        email = request.form.get("email", "")
+        password = request.form.get("password", "")
         conn = get_connection()
+        user = conn.execute(
+            "SELECT * FROM users WHERE email = ?",
+            (email,),
+        ).fetchone()
 
-        query = "SELECT * FROM users WHERE email = ? AND password = ?"
-        params = (email, password_hash)
-        user = conn.execute(query, params).fetchone()
-        conn.close()
-        if user:
+        if user and verifica_password(user["password"], password):
+
+            if verifica_senha_legado(user["password"]):
+                novo_hash = encripta_password(password)
+
+                conn.execute(
+                    "UPDATE users SET password = ? WHERE id = ?",
+                    (novo_hash, user["id"]),
+                )
+                conn.commit()
+
+            conn.close()
             session.clear()
             session["user_id"] = user["id"]
             return redirect(url_for("index"))
+
+        conn.close()
         flash("Credenciais inválidas.", "error")
     return render_template("login.html")
 
@@ -192,16 +231,31 @@ def add_message(discipline_id):
     user = require_login()
     if user is None:
         return redirect(url_for("login"))
+    
     discipline = discipline_for_user(discipline_id, user)
     if discipline is None:
         abort(403)
+
     body = request.form.get("body", "")
     file = request.files.get("file")
-    original_filename = file.filename if file and file.filename else None
+    original_filename = None
     stored_filename = None
-    if file and original_filename:
+
+    if file and file.filename:
+        ext = valida_extensao(file, file.filename) 
+
+        if ext is None:
+            flash("Arquivo inválido ou tipo não permitido.", "error")
+            return redirect(url_for("disciplina", discipline_id=discipline_id))
+        
+        original_filename = secure_filename(file.filename) 
+
+        if not original_filename.lower().endswith("." + ext):
+            original_filename = "arquivo." + ext
+
         stored_filename = uuid.uuid4().hex + "_" + original_filename
         file.save(UPLOAD_DIR / stored_filename)
+
     if not body and not stored_filename:
         abort(400)
     conn = get_connection()
@@ -248,8 +302,31 @@ def download_file(filename):
     conn.close()
     if not allowed:
         abort(403)
-    mimetype = mimetypes.guess_type(message["original_filename"] or filename)[0] or "application/octet-stream"
-    return send_from_directory(UPLOAD_DIR, filename, as_attachment=False, mimetype=mimetype)
+    response = send_from_directory(
+        UPLOAD_DIR,
+        filename,
+        as_attachment=True,
+        download_name=secure_filename(message["original_filename"] or filename) or filename,
+        mimetype="application/octet-stream",
+    )
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+def valida_extensao(file, filename):
+    ''' Valida extensao do arquivo de acordo com EXTENSOES_PERMITIDAS e suas ASSINATURAS
+    '''
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext not in EXTENSOES_PERMITIDAS:
+        return None
+
+    header = file.stream.read(16)
+    file.stream.seek(0)
+
+    if any(header.startswith(assinatura) for assinatura in ASSINATURAS[ext]):
+        return ext
+    return None
+
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=5000, debug=True)
