@@ -1,14 +1,29 @@
-from flask import Flask, render_template, request, redirect, url_for, session, send_from_directory, abort, flash
-from pathlib import Path
 import base64
+import hashlib
 import mimetypes
 import sqlite3
-import hashlib
 import uuid
-from database import get_connection, init_db, encripta_password
+from pathlib import Path
+
+from flask import (
+    Flask,
+    abort,
+    flash,
+    redirect,
+    render_template,
+    request,
+    send_from_directory,
+    session,
+    url_for,
+)
+from flask_wtf.csrf import CSRFProtect
+
+from database import encripta_password, get_connection, init_db
 
 app = Flask(__name__)
 app.secret_key = "unidin-local-secret-key"
+csrf = CSRFProtect(app)
+
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
@@ -18,6 +33,7 @@ def current_user():
     if "user_id" not in session:
         return None
     conn = get_connection()
+    
     user = conn.execute("SELECT * FROM users WHERE id = ?", (session["user_id"],)).fetchone()
     conn.close()
     return user
@@ -48,10 +64,12 @@ def login():
     email = request.args.get("email", "")
     password = request.args.get("password", "")
     if email or password:
-        password = encripta_password(password)
+        password_hash = encripta_password(password)
         conn = get_connection()
-        query = "SELECT * FROM users WHERE email = '" + email + "' AND password = '" + password + "'"
-        user = conn.execute(query).fetchone()
+
+        query = "SELECT * FROM users WHERE email = ? AND password = ?"
+        params = (email, password_hash)
+        user = conn.execute(query, params).fetchone()
         conn.close()
         if user:
             session.clear()
@@ -82,15 +100,48 @@ def aluno():
     user = require_login()
     if user is None:
         return redirect(url_for("login"))
+    
     if user["role"] != "aluno":
         return redirect(url_for("index"))
+
     conn = get_connection()
     search = request.args.get("q", "")
     if search:
-        query = "SELECT d.id, d.name, g1.value AS nota1, g2.value AS nota2, g3.value AS nota3, g4.value AS nota4 FROM disciplines d JOIN enrollments e ON e.discipline_id=d.id LEFT JOIN grades g1 ON g1.discipline_id=d.id AND g1.student_id=e.student_id AND g1.assessment=1 LEFT JOIN grades g2 ON g2.discipline_id=d.id AND g2.student_id=e.student_id AND g2.assessment=2 LEFT JOIN grades g3 ON g3.discipline_id=d.id AND g3.student_id=e.student_id AND g3.assessment=3 LEFT JOIN grades g4 ON g4.discipline_id=d.id AND g4.student_id=e.student_id AND g4.assessment=4 WHERE e.student_id=" + str(user["id"]) + " AND d.name LIKE '%" + search + "%' ORDER BY d.name"
-        rows = conn.execute(query).fetchall()
+        query = """
+        SELECT d.id,
+               d.name,
+               g1.value AS nota1,
+               g2.value AS nota2,
+               g3.value AS nota3,
+               g4.value AS nota4
+        FROM disciplines d
+        JOIN enrollments e
+          ON e.discipline_id=d.id
+        LEFT JOIN grades g1
+          ON g1.discipline_id=d.id
+         AND g1.student_id=e.student_id
+         AND g1.assessment=1
+        LEFT JOIN grades g2
+          ON g2.discipline_id=d.id
+         AND g2.student_id=e.student_id
+         AND g2.assessment=2
+        LEFT JOIN grades g3
+          ON g3.discipline_id=d.id
+         AND g3.student_id=e.student_id
+         AND g3.assessment=3
+        LEFT JOIN grades g4
+          ON g4.discipline_id=d.id
+         AND g4.student_id=e.student_id
+         AND g4.assessment=4
+        WHERE e.student_id = ?
+         AND d.name LIKE ?
+        ORDER BY d.name"""
+        params = (user["id"], f"%{search}%")
+        rows = conn.execute(query, params).fetchall()
     else:
-        rows = conn.execute("SELECT d.id, d.name, g1.value AS nota1, g2.value AS nota2, g3.value AS nota3, g4.value AS nota4 FROM disciplines d JOIN enrollments e ON e.discipline_id=d.id LEFT JOIN grades g1 ON g1.discipline_id=d.id AND g1.student_id=e.student_id AND g1.assessment=1 LEFT JOIN grades g2 ON g2.discipline_id=d.id AND g2.student_id=e.student_id AND g2.assessment=2 LEFT JOIN grades g3 ON g3.discipline_id=d.id AND g3.student_id=e.student_id AND g3.assessment=3 LEFT JOIN grades g4 ON g4.discipline_id=d.id AND g4.student_id=e.student_id AND g4.assessment=4 WHERE e.student_id=? ORDER BY d.name", (user["id"],)).fetchall()
+        query = "SELECT d.id, d.name, g1.value AS nota1, g2.value AS nota2, g3.value AS nota3, g4.value AS nota4 FROM disciplines d JOIN enrollments e ON e.discipline_id=d.id LEFT JOIN grades g1 ON g1.discipline_id=d.id AND g1.student_id=e.student_id AND g1.assessment=1 LEFT JOIN grades g2 ON g2.discipline_id=d.id AND g2.student_id=e.student_id AND g2.assessment=2 LEFT JOIN grades g3 ON g3.discipline_id=d.id AND g3.student_id=e.student_id AND g3.assessment=3 LEFT JOIN grades g4 ON g4.discipline_id=d.id AND g4.student_id=e.student_id AND g4.assessment=4 WHERE e.student_id=? ORDER BY d.name"
+        params = (user["id"],)
+        rows = conn.execute(query, params).fetchall()
     conn.close()
     return render_template("aluno.html", user=user, search=search, rows=rows)
 

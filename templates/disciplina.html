@@ -54,10 +54,14 @@
 <section class="panel">
     <div class="panel-title"><div><h2>Mural da disciplina</h2><p>Mensagens e arquivos compartilhados entre os participantes.</p></div></div>
     <form id="message-form" method="post" action="{{ url_for('add_message', discipline_id=discipline['id']) }}" enctype="multipart/form-data">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
         <label for="body">Mensagem</label>
         <textarea id="body" name="body" rows="5" placeholder="Escreva uma mensagem para a disciplina..."></textarea>
+        
         <label for="file">Arquivo</label>
         <input id="file" name="file" type="file">
+        
         <button type="submit">Publicar</button>
     </form>
 </section>
